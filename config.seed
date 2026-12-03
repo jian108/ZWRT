@@ -1,0 +1,30 @@
+# ZTE ZXHN F7005MV3 — Honk + Prism + full kernel BTF
+# This is a seed; make defconfig resolves target and package dependencies.
+CONFIG_TARGET_zte=y
+CONFIG_TARGET_zte_zx279133=y
+CONFIG_TARGET_zte_zx279133_DEVICE_zte_f7005mv3=y
+
+# Honk core, LuCI/Doona and GeoIP/Geosite databases
+CONFIG_PACKAGE_honk=y
+CONFIG_PACKAGE_luci-app-honk=y
+CONFIG_PACKAGE_v2ray-geoip=y
+CONFIG_PACKAGE_v2ray-geosite=y
+
+# In-tree Prism LuCI application and its ZTE NPU TUN bridge
+CONFIG_PACKAGE_luci-app-prism=y
+CONFIG_PACKAGE_kmod-npu-tun=y
+CONFIG_PACKAGE_kmod-nft-core=y
+CONFIG_PACKAGE_kmod-nft-tproxy=y
+CONFIG_PACKAGE_kmod-nft-socket=y
+CONFIG_PACKAGE_kmod-nft-queue=y
+CONFIG_PACKAGE_kmod-sched-core=y
+CONFIG_PACKAGE_kmod-sched-bpf=y
+CONFIG_PACKAGE_kmod-veth=y
+CONFIG_PACKAGE_ip-full=y
+CONFIG_PACKAGE_ca-bundle=y
+CONFIG_PACKAGE_uclient-fetch=y
+
+# Full BTF: DEBUG_INFO must be on; reduced debug info must be off.
+CONFIG_KERNEL_DEBUG_INFO=y
+CONFIG_KERNEL_DEBUG_INFO_BTF=y
+CONFIG_KERNEL_DEBUG_INFO_REDUCED=n
