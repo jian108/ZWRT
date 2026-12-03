@@ -1,0 +1,16 @@
+# KDAE minimal starter configuration.
+# Edit this file before enabling the service. For whole-home proxying,
+# set lan_interface to your actual LAN bridge (commonly br-lan) and add
+# subscriptions, groups and routing rules. See the upstream KDAE example:
+# https://github.com/itoywh/kdae/blob/kdae/example.dae
+
+global {
+	log_level: info
+	wan_interface: auto
+	auto_config_kernel_parameter: true
+}
+
+routing {
+	dip(geoip:private) -> direct
+	fallback: direct
+}
