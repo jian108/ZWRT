@@ -1,0 +1,125 @@
+name: Build ZXHN F7005MV3 — dae + Prism + BTF
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - feature/f7005mv3-dae-prism-btf
+    paths:
+      - "config.seed"
+      - "scripts/prepare-dae-prism.sh"
+      - "BUILD-F7005MV3-DAE-PRISM.md"
+      - ".github/workflows/build-f7005mv3-dae-prism.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: f7005mv3-dae-prism-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    steps:
+      - name: Checkout ZWRT source
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Free runner disk space
+        uses: easimon/maximize-build-space@v10
+        with:
+          root-reserve-mb: 8192
+          swap-size-mb: 4096
+          remove-dotnet: "true"
+          remove-android: "true"
+          remove-haskell: "true"
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            ack asciidoc autoconf automake autopoint bison build-essential \
+            bzip2 ccache clang cmake cpio curl device-tree-compiler ecj fastjar \
+            flex gawk gettext gcc-multilib g++-multilib git gnutls-dev gperf \
+            help2man intltool lib32gcc-s1 libc6-dev-i386 libelf-dev \
+            libglib2.0-dev libgmp3-dev libltdl-dev libmpc-dev libmpfr-dev \
+            libncurses-dev libpython3-dev libreadline-dev libssl-dev libtool \
+            libyaml-dev libz-dev lld llvm ninja-build patch pkgconf python3 \
+            python3-pip python3-ply python3-docutils python3-pyelftools \
+            qemu-utils re2c rsync scons squashfs-tools swig texinfo unzip \
+            wget xmlto zlib1g-dev zstd dwarves
+          pahole --version
+          sudo timedatectl set-timezone UTC
+
+      - name: Prepare feeds and validate config
+        shell: bash
+        run: |
+          set -euxo pipefail
+          chmod +x scripts/prepare-dae-prism.sh
+          scripts/prepare-dae-prism.sh
+          mkdir -p build-diagnostics
+          cp .config build-diagnostics/final.config
+          cp feeds.conf.default build-diagnostics/feeds.conf.default
+
+      - name: Download sources
+        run: make download -j"$(nproc)" V=s
+
+      - name: Compile firmware
+        shell: bash
+        run: |
+          set -euxo pipefail
+          make -j"$(nproc)" V=s 2>&1 | tee build.log
+
+      - name: Verify kernel BTF and packages
+        if: success()
+        shell: bash
+        run: |
+          set -euxo pipefail
+          mkdir -p build-diagnostics
+          find build_dir -type f -path '*/linux-*/.config' -print > build-diagnostics/kernel-config-paths.txt
+          test -s build-diagnostics/kernel-config-paths.txt
+          kernel_cfg="$(head -n 1 build-diagnostics/kernel-config-paths.txt)"
+          grep -qx 'CONFIG_DEBUG_INFO_BTF=y' "$kernel_cfg"
+          grep -qx 'CONFIG_BPF_SYSCALL=y' "$kernel_cfg"
+          find bin/targets/zte/zx279133 -maxdepth 1 -type f -print | tee build-diagnostics/firmware-files.txt
+          find bin/packages -type f \( -name 'dae*.apk' -o -name 'luci-app-dae*.apk' -o -name 'luci-lib-daeuniverse*.apk' -o -name 'vmlinux-btf-builtin*.apk' -o -name 'luci-app-prism*.apk' \) -print | tee build-diagnostics/plugin-packages.txt
+          grep -q 'sysupgrade.bin' build-diagnostics/firmware-files.txt
+          grep -q '/dae' build-diagnostics/plugin-packages.txt
+          grep -q 'luci-app-dae' build-diagnostics/plugin-packages.txt
+          grep -q 'luci-lib-daeuniverse' build-diagnostics/plugin-packages.txt
+          grep -q 'vmlinux-btf-builtin' build-diagnostics/plugin-packages.txt
+          grep -q 'luci-app-prism' build-diagnostics/plugin-packages.txt
+
+      - name: Collect diagnostics
+        if: always()
+        shell: bash
+        run: |
+          mkdir -p build-diagnostics
+          cp build.log build-diagnostics/ 2>/dev/null || true
+          cp .config build-diagnostics/final.config 2>/dev/null || true
+          find bin/targets/zte/zx279133 -maxdepth 1 -type f -printf '%f\n' 2>/dev/null > build-diagnostics/target-files.txt || true
+          find bin/packages -type f \( -name 'dae*.apk' -o -name 'luci-app-dae*.apk' -o -name 'luci-lib-daeuniverse*.apk' -o -name 'vmlinux-btf-builtin*.apk' -o -name 'luci-app-prism*.apk' \) -printf '%p\n' 2>/dev/null > build-diagnostics/plugin-files.txt || true
+
+      - name: Upload firmware and packages
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ZXHN-F7005MV3-dae-Prism-BTF
+          path: |
+            bin/targets/zte/zx279133/
+            bin/packages/
+            build-diagnostics/
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload diagnostics on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ZXHN-F7005MV3-dae-build-diagnostics
+          path: build-diagnostics/
+          if-no-files-found: warn
+          retention-days: 14
