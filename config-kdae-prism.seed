@@ -1,0 +1,26 @@
+# ZXHN F7005MV3 — ZWRT master
+CONFIG_TARGET_zte=y
+CONFIG_TARGET_zte_zx279133=y
+CONFIG_TARGET_zte_zx279133_DEVICE_zte_f7005mv3=y
+
+# KDAE core and its traffic-control kernel modules
+CONFIG_PACKAGE_kdae=y
+CONFIG_PACKAGE_kmod-sched-core=y
+CONFIG_PACKAGE_kmod-sched-bpf=y
+CONFIG_PACKAGE_kmod-veth=y
+CONFIG_PACKAGE_ip-full=y
+CONFIG_PACKAGE_ca-bundle=y
+
+# Keep Prism and its existing NPU/nftables dependencies
+CONFIG_PACKAGE_luci-app-prism=y
+CONFIG_PACKAGE_kmod-npu-tun=y
+CONFIG_PACKAGE_kmod-nft-core=y
+CONFIG_PACKAGE_kmod-nft-tproxy=y
+CONFIG_PACKAGE_kmod-nft-socket=y
+CONFIG_PACKAGE_nftables-json=y
+CONFIG_PACKAGE_uclient-fetch=y
+
+# BTF is enabled in target/linux/zte/zx279133/config-7.3
+CONFIG_KERNEL_DEBUG_INFO=y
+CONFIG_KERNEL_DEBUG_INFO_BTF=y
+CONFIG_KERNEL_DEBUG_INFO_REDUCED=n
