@@ -11,6 +11,5 @@ global {
 }
 
 routing {
-	dip(geoip:private) -> direct
 	fallback: direct
 }
