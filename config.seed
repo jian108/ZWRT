@@ -1,0 +1,35 @@
+# ZTE ZXHN F7005MV3 — upstream dae + Prism + built-in kernel BTF
+# Run make defconfig after installing the daeuniverse feed.
+CONFIG_TARGET_zte=y
+CONFIG_TARGET_zte_zx279133=y
+CONFIG_TARGET_zte_zx279133_DEVICE_zte_f7005mv3=y
+
+# Upstream dae, its LuCI application/shared library and virtual BTF provider
+CONFIG_PACKAGE_dae=y
+CONFIG_PACKAGE_luci-app-dae=y
+CONFIG_PACKAGE_luci-lib-daeuniverse=y
+CONFIG_PACKAGE_vmlinux-btf-builtin=y
+CONFIG_PACKAGE_v2ray-geoip=y
+CONFIG_PACKAGE_v2ray-geosite=y
+
+# dae eBPF datapath dependencies
+CONFIG_PACKAGE_kmod-sched-core=y
+CONFIG_PACKAGE_kmod-sched-bpf=y
+CONFIG_PACKAGE_kmod-veth=y
+CONFIG_PACKAGE_ca-bundle=y
+
+# Keep the existing ZWRT Prism LuCI/NPU integration
+CONFIG_PACKAGE_luci-app-prism=y
+CONFIG_PACKAGE_kmod-npu-tun=y
+CONFIG_PACKAGE_kmod-nft-core=y
+CONFIG_PACKAGE_kmod-nft-tproxy=y
+CONFIG_PACKAGE_kmod-nft-socket=y
+CONFIG_PACKAGE_ip-full=y
+CONFIG_PACKAGE_uclient-fetch=y
+
+# dae requires CO-RE BPF and a BTF blob matching this exact ZTE kernel.
+# Build BTF into the kernel; vmlinux-btf-builtin only satisfies the package
+# dependency and does not provide or fabricate kernel BTF.
+CONFIG_KERNEL_DEBUG_INFO=y
+CONFIG_KERNEL_DEBUG_INFO_BTF=y
+CONFIG_KERNEL_DEBUG_INFO_REDUCED=n
