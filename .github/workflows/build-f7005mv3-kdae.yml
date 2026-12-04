@@ -1,0 +1,275 @@
+name: Build ZWRT F7005MV3 with kdae core
+
+on:
+  workflow_dispatch:
+    inputs:
+      kdae_ref:
+        description: "olicesx/dae ref (branch, tag or commit sha)"
+        type: string
+        required: true
+        default: "kdae"
+      release_tag:
+        description: "Release tag (blank = auto-generate)"
+        type: string
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+concurrency:
+  group: zwrt-f7005mv3-kdae
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Compile F7005MV3 + kdae and publish Release
+    runs-on: ubuntu-22.04
+    timeout-minutes: 360
+
+    steps:
+      - name: Free disk space on runner
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost || true
+          df -h .
+
+      - name: Checkout ZWRT
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Install host build dependencies
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y --no-install-recommends \
+            ack antlr3 asciidoc autoconf automake autopoint binutils bison build-essential \
+            bzip2 ccache clang clang-15 cmake cpio curl device-tree-compiler ecj fastjar flex \
+            gawk gettext gcc-multilib g++-multilib git gnutls-dev gperf help2man intltool \
+            lib32gcc-s1 libc6-dev-i386 libelf-dev libglib2.0-dev libgmp3-dev libltdl-dev \
+            libmpc-dev libmpfr-dev libncurses-dev libpython3-dev libreadline-dev libssl-dev \
+            libtool libyaml-dev libz-dev lld llvm llvm-15 llvm-15-tools lrzsz mkisofs msmtp \
+            nano ninja-build p7zip p7zip-full patch pkgconf python3 python3-pip python3-ply \
+            python3-docutils python3-pyelftools qemu-utils re2c rsync scons squashfs-tools \
+            subversion swig texinfo uglifyjs upx-ucl unzip vim wget xmlto xxd zlib1g-dev \
+            zstd jq file
+
+      - name: Set up Go 1.27.4 for kdae
+        uses: actions/setup-go@v6
+        with:
+          go-version: "1.27.4"
+          cache: false
+
+      - name: Cache kdae Go modules and build cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: kdae-go-${{ inputs.kdae_ref }}-1.27.4
+          restore-keys: |
+            kdae-go-
+
+      - name: Cross-compile kdae core for arm64
+        id: kdae
+        env:
+          KDAE_REF: ${{ inputs.kdae_ref }}
+          GOOS: linux
+          GOARCH: arm64
+          CGO_ENABLED: "0"
+          GOFLAGS: -modcacherw
+          CLANG: clang-15
+          STRIP: llvm-strip-15
+          OUTPUT: ${{ github.workspace }}/kdae-out/dae
+        run: |
+          set -euo pipefail
+          mkdir -p kdae-src kdae-out
+          cd kdae-src
+          git init -q
+          git remote add origin https://github.com/olicesx/dae.git
+          git fetch --depth 1 origin "$KDAE_REF"
+          git checkout -q FETCH_HEAD
+          KDAE_SHA="$(git rev-parse HEAD)"
+          echo "sha=$KDAE_SHA" >> "$GITHUB_OUTPUT"
+          echo "KDAE_SHA=$KDAE_SHA" >> "$GITHUB_ENV"
+          echo "Building kdae at $KDAE_SHA"
+          git submodule update --init --recursive
+          go mod download -modcacherw
+          make
+          file "$OUTPUT"
+          cp "$OUTPUT" "$GITHUB_WORKSPACE/kdae-dae"
+          cp example.dae "$GITHUB_WORKSPACE/kdae-example.dae"
+
+      - name: Install feeds
+        run: |
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+
+      - name: Replace dae package with prebuilt kdae binary
+        run: |
+          set -euo pipefail
+          PKG=package/network/services/dae
+          install -m 0755 kdae-dae "$PKG/files/dae"
+          cp kdae-example.dae "$PKG/files/example.dae"
+          cat > "$PKG/Makefile" <<'EOF'
+          include $(TOPDIR)/rules.mk
+
+          PKG_NAME:=dae
+          PKG_VERSION:=kdae
+          PKG_RELEASE:=1
+          PKG_LICENSE:=AGPL-3.0-only
+          PKG_MAINTAINER:=ZWRT Build Bot
+
+          include $(INCLUDE_DIR)/package.mk
+
+          define Build/Prepare
+          	mkdir -p $(PKG_BUILD_DIR)
+          endef
+
+          define Build/Configure
+          endef
+
+          define Build/Compile
+          endef
+
+          define Package/dae
+          	SECTION:=net
+          	CATEGORY:=Network
+          	SUBMENU:=Web Servers/Proxies
+          	TITLE:=kdae - eBPF transparent proxy (prebuilt arm64)
+          	URL:=https://github.com/olicesx/dae/tree/kdae
+          	DEPENDS:=+ca-bundle +kmod-sched-core +kmod-sched-bpf +kmod-xdp-sockets-diag +kmod-veth
+          endef
+
+          define Package/dae/description
+          kdae is the olicesx/dae fork, cross-compiled for aarch64 and embedded in the
+          firmware. Kernel BTF is enabled in this build so CO-RE eBPF programs can load.
+          endef
+
+          define Package/dae/conffiles
+          /etc/dae/config.dae
+          /etc/config/dae
+          endef
+
+          define Package/dae/install
+          	$(INSTALL_DIR) $(1)/usr/bin
+          	$(INSTALL_BIN) $(CURDIR)/files/dae $(1)/usr/bin/dae
+          	$(INSTALL_DIR) $(1)/etc/dae
+          	$(INSTALL_CONF) $(CURDIR)/files/example.dae $(1)/etc/dae/config.dae
+          	$(INSTALL_DIR) $(1)/etc/config
+          	$(INSTALL_CONF) $(CURDIR)/files/dae.config $(1)/etc/config/dae
+          	$(INSTALL_DIR) $(1)/etc/init.d
+          	$(INSTALL_BIN) $(CURDIR)/files/dae.init $(1)/etc/init.d/dae
+          endef
+
+          define Package/dae-geoip
+          	SECTION:=net
+          	CATEGORY:=Network
+          	SUBMENU:=Web Servers/Proxies
+          	TITLE:=geoip for dae
+          	DEPENDS:=+dae +v2ray-geoip
+          	PKGARCH:=all
+          endef
+
+          define Package/dae-geoip/install
+          	$(INSTALL_DIR) $(1)/usr/share/dae
+          	$(LN) ../v2ray/geoip.dat $(1)/usr/share/dae/geoip.dat
+          endef
+
+          define Package/dae-geosite
+          	SECTION:=net
+          	CATEGORY:=Network
+          	SUBMENU:=Web Servers/Proxies
+          	TITLE:=geosite for dae
+          	DEPENDS:=+dae +v2ray-geosite
+          	PKGARCH:=all
+          endef
+
+          define Package/dae-geosite/install
+          	$(INSTALL_DIR) $(1)/usr/share/dae
+          	$(LN) ../v2ray/geosite.dat $(1)/usr/share/dae/geosite.dat
+          endef
+
+          $(eval $(call BuildPackage,dae))
+          $(eval $(call BuildPackage,dae-geoip))
+          $(eval $(call BuildPackage,dae-geosite))
+          EOF
+          echo "Installed kdae binary:"
+          ls -lh "$PKG/files/dae"
+
+      - name: Write F7005MV3 .config with BTF and kdae
+        run: |
+          set -euo pipefail
+          cat > .config <<'EOF'
+          CONFIG_TARGET_zte=y
+          CONFIG_TARGET_zte_zx279133=y
+          CONFIG_TARGET_zte_zx279133_DEVICE_zte_f7005mv3=y
+          CONFIG_TARGET_ROOTFS_INITRAMFS_SEPARATE=y
+          CONFIG_CCACHE=y
+          CONFIG_KERNEL_DEBUG_KERNEL=y
+          CONFIG_KERNEL_DEBUG_INFO=y
+          CONFIG_KERNEL_DEBUG_INFO_BTF=y
+          # CONFIG_KERNEL_DEBUG_INFO_REDUCED is not set
+          CONFIG_KERNEL_BPF_EVENTS=y
+          CONFIG_PACKAGE_dae=y
+          CONFIG_PACKAGE_dae-geoip=y
+          CONFIG_PACKAGE_dae-geosite=y
+          EOF
+          make defconfig
+          grep -q '^CONFIG_TARGET_zte_zx279133_DEVICE_zte_f7005mv3=y$' .config
+          grep -q '^CONFIG_KERNEL_DEBUG_INFO_BTF=y$' .config
+          grep -q '^CONFIG_PACKAGE_dae=y$' .config
+          echo "Config verified."
+
+      - name: Cache OpenWrt downloads and ccache
+        uses: actions/cache@v4
+        with:
+          path: |
+            dl
+            .ccache
+          key: zwrt-dl-ccache-${{ hashFiles('feeds.conf.default', 'target/linux/zte/zx279133/config-7.3') }}
+          restore-keys: |
+            zwrt-dl-ccache-
+
+      - name: Build firmware
+        run: |
+          set -euo pipefail
+          make download -j"$(nproc)"
+          make -j"$(nproc)" || make -j1 V=s
+
+      - name: Compute release tag
+        id: tag
+        run: |
+          TAG="${{ inputs.release_tag }}"
+          if [ -z "$TAG" ]; then
+            TAG="f7005mv3-kdae-$(TZ=Asia/Shanghai date +%Y%m%d-%H%M)-${GITHUB_RUN_NUMBER}"
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "Publishing as $TAG"
+
+      - name: Collect firmware and build metadata
+        run: |
+          set -euo pipefail
+          mkdir -p release
+          find bin/targets/zte/zx279133 -maxdepth 1 -type f -name '*f7005mv3*' -exec cp {} release/ \;
+          test -n "$(ls -A release)" || { echo "No F7005MV3 image found"; exit 1; }
+          (cd release && sha256sum * > SHA256SUMS.tmp && mv SHA256SUMS.tmp SHA256SUMS)
+          {
+            echo "ZWRT commit: $(git rev-parse HEAD)"
+            echo "kdae ref: ${{ inputs.kdae_ref }}"
+            echo "kdae commit: ${KDAE_SHA}"
+            echo "Device: zte_f7005mv3 (ZTE ZXHN F7005MV3)"
+            echo "Kernel BTF: enabled"
+            echo "Build time (UTC+8): $(TZ=Asia/Shanghai date '+%F %T')"
+            echo
+            echo "Files:"
+            ls -lh release
+          } | tee release/BUILD_INFO.txt
+
+      - name: Publish Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.tag.outputs.tag }}
+          name: ZWRT F7005MV3 + kdae (${{ steps.tag.outputs.tag }})
+          body_path: release/BUILD_INFO.txt
+          files: release/*
+          fail_on_unmatched_files: true
