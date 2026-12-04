@@ -460,4 +460,4 @@ jobs:
                 ;;
             esac
           done
-          rm -f .config .config.old
+          rm -f .config .config.od
