@@ -139,6 +139,7 @@ jobs:
           mkdir -p "$PKGDIR"
           cp -a openwrt/kdae-panel "$PKGDIR/"
           cp -a openwrt/luci-app-kdae-panel "$PKGDIR/"
+          cp LICENSE "$PKGDIR/kdae-panel/"
 
           cd "$PKGDIR/kdae-panel"
           cp "$GITHUB_WORKSPACE/kdae-panel-bin" files/kdae-panel
