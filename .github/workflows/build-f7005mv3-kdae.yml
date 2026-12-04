@@ -1,4 +1,4 @@
-name: Build ZWRT F7005MV3 with kdae core
+name: Build ZWRT F7005MV3 with kdae core + LuCI panel
 
 on:
   workflow_dispatch:
@@ -8,6 +8,16 @@ on:
         type: string
         required: true
         default: "kdae"
+      panel_ref:
+        description: "senshinya/luci-app-kdae-panel ref (branch, tag or commit sha)"
+        type: string
+        required: true
+        default: "v1.2.0"
+      panel_version:
+        description: "Package version for kdae-panel and luci-app-kdae-panel"
+        type: string
+        required: true
+        default: "1.2.0"
       release_tag:
         description: "Release tag (blank = auto-generate)"
         type: string
@@ -99,6 +109,52 @@ jobs:
           cp "$OUTPUT" "$GITHUB_WORKSPACE/kdae-dae"
           cp example.dae "$GITHUB_WORKSPACE/kdae-example.dae"
 
+      - name: Cross-compile kdae-panel and vendor LuCI packages
+        id: panel
+        env:
+          PANEL_REF: ${{ inputs.panel_ref }}
+          PANEL_VERSION: ${{ inputs.panel_version }}
+          GOOS: linux
+          GOARCH: arm64
+          CGO_ENABLED: "0"
+          GOFLAGS: -modcacherw
+        run: |
+          set -euo pipefail
+          mkdir -p panel-src panel-out
+          cd panel-src
+          git init -q
+          git remote add origin https://github.com/senshinya/luci-app-kdae-panel.git
+          git fetch --depth 1 origin "$PANEL_REF"
+          git checkout -q FETCH_HEAD
+          PANEL_SHA="$(git rev-parse HEAD)"
+          echo "sha=$PANEL_SHA" >> "$GITHUB_OUTPUT"
+          echo "PANEL_SHA=$PANEL_SHA" >> "$GITHUB_ENV"
+          echo "Building kdae-panel at $PANEL_SHA"
+          go mod download -modcacherw
+          VERSION="$PANEL_VERSION" make build-go
+          file bin/kdae-panel
+          cp bin/kdae-panel "$GITHUB_WORKSPACE/kdae-panel-bin"
+
+          PKGDIR="$GITHUB_WORKSPACE/panel-pkgs"
+          mkdir -p "$PKGDIR"
+          cp -a openwrt/kdae-panel "$PKGDIR/"
+          cp -a openwrt/luci-app-kdae-panel "$PKGDIR/"
+
+          cd "$PKGDIR/kdae-panel"
+          cp "$GITHUB_WORKSPACE/kdae-panel-bin" files/kdae-panel
+          sed -i 's|^KDAE_PANEL_BIN?=.*|KDAE_PANEL_BIN:=$(CURDIR)/files/kdae-panel|' Makefile
+          sed -i "s|^KDAE_PANEL_VERSION?=.*|KDAE_PANEL_VERSION:=$PANEL_VERSION|" Makefile
+          sed -i 's|^  CONFLICTS:=dae$|  # CONFLICTS:=dae (kdae core is baked into the image)|' Makefile
+          cd "$PKGDIR/luci-app-kdae-panel"
+          sed -i "s|^KDAE_PANEL_VERSION?=.*|KDAE_PANEL_VERSION:=$PANEL_VERSION|" Makefile
+
+          cd "$GITHUB_WORKSPACE"
+          mkdir -p package/network/services/kdae-panel package/applications/luci-app-kdae-panel
+          cp -a "$PKGDIR/kdae-panel/." package/network/services/kdae-panel/
+          cp -a "$PKGDIR/luci-app-kdae-panel/." package/applications/luci-app-kdae-panel/
+          echo "Vendored packages:"
+          find package/network/services/kdae-panel package/applications/luci-app-kdae-panel -maxdepth 2 -type f | sort
+
       - name: Install feeds
         run: |
           ./scripts/feeds update -a
@@ -156,9 +212,7 @@ jobs:
           	$(INSTALL_DIR) $(1)/etc/dae
           	$(INSTALL_CONF) $(CURDIR)/files/example.dae $(1)/etc/dae/config.dae
           	$(INSTALL_DIR) $(1)/etc/config
-          	$(INSTALL_CONF) $(CURDIR)/files/dae.config $(1)/etc/config/dae
-          	$(INSTALL_DIR) $(1)/etc/init.d
-          	$(INSTALL_BIN) $(CURDIR)/files/dae.init $(1)/etc/init.d/dae
+          $(INSTALL_CONF) $(CURDIR)/files/dae.config $(1)/etc/config/dae
           endef
 
           define Package/dae-geoip
@@ -213,11 +267,15 @@ jobs:
           CONFIG_PACKAGE_dae=y
           CONFIG_PACKAGE_dae-geoip=y
           CONFIG_PACKAGE_dae-geosite=y
+          CONFIG_PACKAGE_kdae-panel=y
+          CONFIG_PACKAGE_luci-app-kdae-panel=y
           EOF
           make defconfig
           grep -q '^CONFIG_TARGET_zte_zx279133_DEVICE_zte_f7005mv3=y$' .config
           grep -q '^CONFIG_KERNEL_DEBUG_INFO_BTF=y$' .config
           grep -q '^CONFIG_PACKAGE_dae=y$' .config
+          grep -q '^CONFIG_PACKAGE_kdae-panel=y$' .config
+          grep -q '^CONFIG_PACKAGE_luci-app-kdae-panel=y$' .config
           echo "Config verified."
 
       - name: Cache OpenWrt downloads and ccache
@@ -257,6 +315,9 @@ jobs:
             echo "ZWRT commit: $(git rev-parse HEAD)"
             echo "kdae ref: ${{ inputs.kdae_ref }}"
             echo "kdae commit: ${KDAE_SHA}"
+            echo "panel ref: ${{ inputs.panel_ref }}"
+            echo "panel commit: ${PANEL_SHA}"
+            echo "panel package version: ${{ inputs.panel_version }}"
             echo "Device: zte_f7005mv3 (ZTE ZXHN F7005MV3)"
             echo "Kernel BTF: enabled"
             echo "Build time (UTC+8): $(TZ=Asia/Shanghai date '+%F %T')"
