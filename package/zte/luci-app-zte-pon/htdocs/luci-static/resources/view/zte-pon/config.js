@@ -75,6 +75,20 @@ function validSn(section_id, value) {
 	return _('Enter a 12-character SN (e.g. STAR147BB740) or 16-character hex SN.');
 }
 
+function validDdmOffset(section_id, value) {
+	if (value === null || value === undefined || value === '')
+		return true;
+	var s = String(value).trim();
+	if (!s)
+		return true;
+	if (!/^[+-]?(?:\d+(?:\.\d{1,2})?|\.\d{1,2})$/.test(s))
+		return _('Enter a numeric offset in dB between -20 and +20 (up to 2 decimal places).');
+	var num = Number(s);
+	if (!isFinite(num) || num < -20 || num > 20)
+		return _('Offset must be between -20 and +20 dB.');
+	return true;
+}
+
 function validMac(section_id, value) {
 	if (!value)
 		return true;
@@ -153,9 +167,92 @@ function shortEquipId(model) {
 	return last.slice(0, 20);
 }
 
+var PON_MODE_ORDER = [
+	'xgpon',
+	'gpon',
+	'xgspon',
+	'epon',
+	'10gepon_asym',
+	'10gepon_sym'
+];
+
+function ponModeChoiceLabel(mode) {
+	var labels = {
+		xgpon: _('XG-PON (10G Downstream / 2.5G Upstream)'),
+		gpon: _('GPON (2.5G Downstream / 1.25G Upstream)'),
+		xgspon: _('XGS-PON (10G Symmetric)'),
+		epon: _('1G-EPON (1.25G Symmetric)'),
+		'10gepon_asym': _('10G-EPON Asymmetric (10G / 1G)'),
+		'10gepon_sym': _('10G-EPON Symmetric (10G / 10G)')
+	};
+	return labels[mode] || mode;
+}
+
+function normalizePonMode(value) {
+	if (value === null || value === undefined)
+		return '';
+	var v = String(value).trim().toLowerCase();
+	if (!v)
+		return '';
+	if (v === '0' || v === 'epon' || v === '1gepon' || v === 'epon-1g')
+		return 'epon';
+	if (v === '1' || v === '10gepon' || v === '10gepon_asym' || v === '10gepon-asym' || v === 'epon-10g' || v === 'xepon')
+		return '10gepon_asym';
+	if (v === '4' || v === '10gepon_sym' || v === '10gepon-sym')
+		return '10gepon_sym';
+	if (v === '6' || v === 'gpon' || v === '2.5g-gpon')
+		return 'gpon';
+	if (v === '7' || v === 'xgpon' || v === 'xg-pon' || v === '10gpon')
+		return 'xgpon';
+	if (v === '8' || v === 'xgspon' || v === 'xgs-pon')
+		return 'xgspon';
+	return v;
+}
+
+function resolveSupportedPonModes(data) {
+	var caps = (data && data.capabilities) || {};
+	var raw = Array.isArray(caps.supported_modes) ? caps.supported_modes : [];
+	var allowed = {};
+	for (var i = 0; i < raw.length; i++) {
+		var norm = normalizePonMode(raw[i]);
+		if (PON_MODE_ORDER.indexOf(norm) !== -1)
+			allowed[norm] = true;
+	}
+	var ordered = [];
+	for (var j = 0; j < PON_MODE_ORDER.length; j++) {
+		var m = PON_MODE_ORDER[j];
+		if (allowed[m])
+			ordered.push(m);
+	}
+	if (ordered.length > 0)
+		return ordered;
+	return api.flagOn(caps.dual_bob)
+		? [ 'xgpon', 'gpon', '10gepon_asym' ]
+		: [ 'xgpon', '10gepon_asym' ];
+}
+
+function clampSupportedPonMode(mode, supportedModes) {
+	var list = (Array.isArray(supportedModes) && supportedModes.length)
+		? supportedModes
+		: [ 'xgpon', '10gepon_asym' ];
+	var norm = normalizePonMode(mode);
+	if (norm && list.indexOf(norm) !== -1)
+		return norm;
+	var pref = (norm === 'epon' || norm === '10gepon_sym')
+		? [ '10gepon_asym', 'epon', '10gepon_sym', 'xgpon', 'gpon', 'xgspon' ]
+		: [ 'xgpon', 'gpon', 'xgspon', '10gepon_asym', 'epon', '10gepon_sym' ];
+	for (var i = 0; i < pref.length; i++) {
+		if (list.indexOf(pref[i]) !== -1)
+			return pref[i];
+	}
+	return list[0];
+}
+
 return view.extend({
 	statusData: null,
 	loadError: null,
+	supportedModes: null,
+	modeWarnBanner: null,
 
 	load: function() {
 		var self = this;
@@ -254,7 +351,27 @@ return view.extend({
 		this.statusData = data || {};
 		var fac = this.statusData.factory || {};
 		var netdevs = this.statusData.netdevs || {};
+		var caps = this.statusData.capabilities || {};
 		var ponName = (netdevs.pon && netdevs.pon.name) || 'pon';
+		var supportedModes = resolveSupportedPonModes(this.statusData);
+		var dualBob = api.flagOn(caps.dual_bob);
+		var defaultMode = clampSupportedPonMode('xgpon', supportedModes);
+		var rawSavedMode = uci.get('pon', 'main', 'mode');
+		var normSavedMode = normalizePonMode(rawSavedMode);
+		var hasUnsupportedSavedMode = !!(normSavedMode && supportedModes.indexOf(normSavedMode) === -1);
+		var clampedSavedMode = hasUnsupportedSavedMode ? clampSupportedPonMode(normSavedMode, supportedModes) : '';
+		var modeDesc;
+
+		this.supportedModes = supportedModes;
+		if (dualBob) {
+			modeDesc = _('Select the optical line protocol matching your ISP OLT. Dual-module Combo optics detected (10G + 2.5G GPON).');
+		} else if (supportedModes.length === 2 &&
+		           supportedModes.indexOf('xgpon') !== -1 &&
+		           supportedModes.indexOf('10gepon_asym') !== -1) {
+			modeDesc = _('Select the optical line protocol matching your ISP OLT. Single-module 10G BOSA hardware (1577 nm / 1270 nm) supports XG-PON and 10G-EPON Asymmetric only.');
+		} else {
+			modeDesc = _('Select the optical line protocol matching your ISP OLT.');
+		}
 
 		var m = new form.Map('pon', _('PON Custom Parameters'),
 			_('Configure optical mode, OLT credentials, ONU identity spoofing, and OMCI/OAM security options. Saving & Applying updates both the kernel driver and zte-pond live.'));
@@ -276,19 +393,25 @@ return view.extend({
 		o.default = '1';
 		o.rmempty = false;
 
-		o = s.taboption('general', form.ListValue, 'mode', _('PON Operating Mode'),
-			_('Select the optical line protocol matching your ISP OLT.'));
-		o.value('xgpon', _('XG-PON (10G Downstream / 2.5G Upstream)'));
-		o.value('gpon', _('GPON (2.5G Downstream / 1.25G Upstream)'));
-		o.value('xgspon', _('XGS-PON (10G Symmetric)'));
-		o.value('epon', _('1G-EPON (1.25G Symmetric)'));
-		o.value('10gepon_asym', _('10G-EPON Asymmetric (10G / 1G)'));
-		o.value('10gepon_sym', _('10G-EPON Symmetric (10G / 10G)'));
+		o = s.taboption('general', form.ListValue, 'mode', _('PON Operating Mode'), modeDesc);
+		for (var mi = 0; mi < supportedModes.length; mi++) {
+			var mKey = supportedModes[mi];
+			o.value(mKey, ponModeChoiceLabel(mKey));
+		}
 		o.cfgvalue = function(section_id) {
 			var v = form.ListValue.prototype.cfgvalue.apply(this, arguments);
-			return (v === '10gepon' || v === 'xepon') ? '10gepon_asym' : v;
+			if (arguments.length >= 2)
+				return v;
+			if (v === null || v === undefined || v === '')
+				return null;
+			return normalizePonMode(v);
 		};
-		o.default = 'xgpon';
+		o.renderWidget = function(section_id, option_index, cfgvalue) {
+			var displayVal = clampSupportedPonMode(cfgvalue || this.default, supportedModes);
+			return form.ListValue.prototype.renderWidget.call(this, section_id, option_index, displayVal);
+		};
+		o.default = defaultMode;
+		o.forcewrite = true;
 		o.rmempty = false;
 
 		o = s.taboption('general', form.Value, 'device', _('PON Network Interface'),
@@ -306,6 +429,20 @@ return view.extend({
 			_('Optional I2C bus number (e.g. 0 or 1). Leave blank to auto-detect the DT i2c-pon bus.'));
 		o.datatype = 'uinteger';
 		o.placeholder = _('Auto-detect');
+		o.rmempty = true;
+
+		o = s.taboption('general', form.Value, 'ddm_rx_offset', _('RX Optical Power Offset (dB)'),
+			_('Optional DDM display/OMCI compensation offset (-20 to +20 dB) to align raw SFF-8472 A2h readings with OEM or an optical power meter.'));
+		o.placeholder = '0';
+		o.default = '0';
+		o.validate = validDdmOffset;
+		o.rmempty = true;
+
+		o = s.taboption('general', form.Value, 'ddm_tx_offset', _('TX Optical Power Offset (dB)'),
+			_('Optional DDM display/OMCI compensation offset (-20 to +20 dB) to align raw SFF-8472 A2h readings with OEM or an optical power meter.'));
+		o.placeholder = '0';
+		o.default = '0';
+		o.validate = validDdmOffset;
 		o.rmempty = true;
 
 		o = s.taboption('general', form.Value, 'ge_ports', _('Reported UNI GE Ports'),
@@ -441,7 +578,10 @@ return view.extend({
 		o.rmempty = true;
 
 		o = s.taboption('identity', form.Value, 'omcc_version', _('OMCC Protocol Version'),
-			_('OMCI ME 257 OMCC version (blank = Auto: 0xa0 for GPON, 0xb4 for XG-PON/XGS-PON).'));
+			_('OMCI ME 257 OMCC version (GPON/XG-PON/XGS-PON only; unused in EPON. Blank = Auto: 0xa0 for GPON, 0xb4 for XG-PON/XGS-PON).'));
+		o.depends('mode', 'gpon');
+		o.depends('mode', 'xgpon');
+		o.depends('mode', 'xgspon');
 		o.value('', _('Auto (Mode Default)'));
 		o.value('0x86', '0x86 (ITU-T G.984/G.988 Baseline Only)');
 		o.value('0xa0', '0xa0 (ITU-T G.988 Base / GPON)');
@@ -453,6 +593,9 @@ return view.extend({
 
 		o = s.taboption('identity', form.ListValue, 'oam_operator', _('EPON OAM Profile'),
 			_('Extended OAM dialect used when operating in EPON / 10G-EPON mode.'));
+		o.depends('mode', 'epon');
+		o.depends('mode', '10gepon_asym');
+		o.depends('mode', '10gepon_sym');
 		o.value('ctc', _('China Telecom (CTC)'));
 		o.value('cmcc', _('China Mobile (CMCC)'));
 		o.value('cucc', _('China Unicom (CUCC)'));
@@ -460,14 +603,31 @@ return view.extend({
 		o.default = 'ctc';
 		o.rmempty = true;
 
+		o = s.taboption('identity', form.ListValue, 'epon_auth_mode', _('EPON Authentication Mode'),
+			_('Controls CTC Extended OAM 0x05 authentication. Auto sends LOID when set or declines with NAK when empty; MAC-only keeps CTC Churning/VLAN active while skipping LOID auth and 60s silence.'));
+		o.depends('mode', 'epon');
+		o.depends('mode', '10gepon_asym');
+		o.depends('mode', '10gepon_sym');
+		o.value('auto', _('Auto (LOID if configured, else MAC NAK)'));
+		o.value('loid', _('CTC LOID + Password'));
+		o.value('mac', _('MAC-only (skip CTC LOID & 60s silence)'));
+		o.default = 'auto';
+		o.rmempty = true;
+
 		o = s.taboption('identity', form.Value, 'ctc_oui', _('EPON Extended OAM OUI'),
 			_('3-byte Organizationally Unique Identifier in hex (e.g. 111111 for CTC).'));
+		o.depends('mode', 'epon');
+		o.depends('mode', '10gepon_asym');
+		o.depends('mode', '10gepon_sym');
 		o.placeholder = '111111';
 		o.validate = validHex6;
 		o.rmempty = true;
 
 		o = s.taboption('identity', form.Value, 'onu_model', _('EPON Short Model (c7/0001)'),
 			_('Optional 4-byte ONU_Model reported in CTC Extended OAM c7/0001 (e.g. 769E for TEWA-769E). Blank uses the first 4 bytes of Equipment ID; CTC 3.0 always reports full Equipment ID in Extended_Model.'));
+		o.depends('mode', 'epon');
+		o.depends('mode', '10gepon_asym');
+		o.depends('mode', '10gepon_sym');
 		o.datatype = 'maxlength(4)';
 		o.placeholder = '769E';
 		o.rmempty = true;
@@ -475,11 +635,17 @@ return view.extend({
 		/* Tab 4: Security & Channel */
 		o = s.taboption('advanced', form.Flag, 'disable_enhanced_security', _('Disable Enhanced Security (ME 332)'),
 			_('Only enable for legacy OLTs that fail OMCI Enhanced Security Control handshake.'));
+		o.depends('mode', 'gpon');
+		o.depends('mode', 'xgpon');
+		o.depends('mode', 'xgspon');
 		o.default = '0';
 		o.rmempty = true;
 
 		o = s.taboption('advanced', form.ListValue, 'enh_sec_mode', _('Enhanced Security Handshake Mode'),
 			_('Auto negotiates ITU-T G.988 AES-CMAC-128 (16-byte), Huawei MA5800 HMAC-SHA-256, and 17-byte ZTE OLT formats.'));
+		o.depends('mode', 'gpon');
+		o.depends('mode', 'xgpon');
+		o.depends('mode', 'xgspon');
 		o.value('auto', _('Auto (Recommended)'));
 		o.value('itu-hmac-sha256', _('ITU-HMAC-SHA256 (Huawei MA5800 Compatible)'));
 		o.value('itu', _('Standard ITU-T G.988 (16-byte)'));
@@ -489,6 +655,9 @@ return view.extend({
 
 		o = s.taboption('advanced', form.Value, 'enh_sec_psk', _('Enhanced Security PSK'),
 			_('Pre-shared key source: "sn_sn" (default), "zero", or 32-char hex string.'));
+		o.depends('mode', 'gpon');
+		o.depends('mode', 'xgpon');
+		o.depends('mode', 'xgspon');
 		o.password = true;
 		o.placeholder = 'sn_sn';
 		o.validate = validPsk;
@@ -496,6 +665,9 @@ return view.extend({
 
 		o = s.taboption('advanced', form.ListValue, 'omci_tx_mode', _('Kernel OMCI TX Channel'),
 			_('Low-level ZX279133 OMCI transmission path. Keep Dual Auto unless debugging OLT quirks.'));
+		o.depends('mode', 'gpon');
+		o.depends('mode', 'xgpon');
+		o.depends('mode', 'xgspon');
 		o.value('5', _('5 — Dual Auto (Recommended)'));
 		o.value('0', _('0 — Native Hardware FIFO'));
 		o.value('1', _('1 — UGEM DMA Ring'));
@@ -505,6 +677,9 @@ return view.extend({
 
 		o = s.taboption('advanced', form.ListValue, 'omci_ik_mode', _('OMCI Integrity Key (IK) Activation'),
 			_('Timing for enabling AES-CMAC OMCI integrity key after PLOAM Key_Report.'));
+		o.depends('mode', 'gpon');
+		o.depends('mode', 'xgpon');
+		o.depends('mode', 'xgspon');
 		o.value('1', _('1 — Activate After Next TX (Recommended)'));
 		o.value('0', _('0 — Activate Immediately'));
 		o.value('2', _('2 — Delayed Compatibility'));
@@ -512,11 +687,34 @@ return view.extend({
 		o.rmempty = true;
 
 		var self = this;
+		self.modeWarnBanner = hasUnsupportedSavedMode ? E('div', { 'class': 'zpon-modal-banner is-warn zpon-card-banner' }, [
+			E('strong', {}, _('Unsupported PON Mode in Current Config')),
+			E('span', {}, _('Saved mode "%s" is not supported by this device\'s optical transceiver and has been switched to "%s". Click "Save & Apply" to update the configuration.').format(
+				ponModeChoiceLabel(normSavedMode),
+				ponModeChoiceLabel(clampedSavedMode)
+			))
+		]) : null;
+
 		return m.render().then(function(mapNode) {
 			return E('div', { 'class': 'zpon-root' }, [
 				self.buildFactoryStrip(self.statusData),
-				E('div', { 'class': 'zpon-card' }, [mapNode])
+				E('div', { 'class': 'zpon-card' }, [
+					self.modeWarnBanner || '',
+					mapNode
+				])
 			]);
+		});
+	},
+
+	handleSave: function(ev) {
+		var self = this;
+		return view.prototype.handleSave.apply(this, arguments).then(function(res) {
+			if (self.modeWarnBanner && self.supportedModes) {
+				var cur = normalizePonMode(uci.get('pon', 'main', 'mode'));
+				if (!cur || self.supportedModes.indexOf(cur) !== -1)
+					self.modeWarnBanner.style.display = 'none';
+			}
+			return res;
 		});
 	},
 
