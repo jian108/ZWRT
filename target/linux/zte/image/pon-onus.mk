@@ -105,7 +105,9 @@ define Device/zte_g7615
 	kmod-mt7916-firmware \
 	wpad-openssl \
 	zte-wlan-caldata
-  IMAGES := sysupgrade.bin
+  # G7615 persistence layout is not finalized; publish RAM-boot FIT only.
+  # Explicitly suppress the inherited sysupgrade-tar image to prevent unsafe flashing.
+  IMAGES :=
   SUPPORTED_DEVICES += zte,g7615 zte,g7615-cu zte,g7615-ct
 endef
 TARGET_DEVICES += zte_g7615
