@@ -1,0 +1,15 @@
+From: ZWRT Project <dev@zwrt.local>
+Subject: [PATCH] mac80211: include linux/string.h for strncpy in trace events
+
+The backports mac80211 trace header uses strncpy() in the
+drv_switch_vif_chanctx trace assignment. Include the kernel string
+header explicitly so the declaration is available when trace
+event code is generated for Linux 7.3.
+
+---
+--- a/net/mac80211/trace.h
++++ b/net/mac80211/trace.h
+@@ -8,6 +8,7 @@
+ #include <linux/tracepoint.h>
++#include <linux/string.h>
+ #include <net/mac80211.h>
