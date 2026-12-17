@@ -7,6 +7,7 @@ on:
     paths:
       - ".github/workflows/build-g7615-honk-doona.yml"
       - "package/network/services/honk/**"
+      - "package/kernel/mac80211/patches/build/**"
       - "target/linux/zte/image/pon-onus.mk"
       - "target/linux/zte/zx279133/config-7.3"
       - "feeds.conf.default"
