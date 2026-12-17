@@ -1,0 +1,232 @@
+name: Build ZXHN G7615 ImmortalWrt with Honk + Doona
+
+on:
+  push:
+    branches:
+      - feature/g7615-honk-doona
+    paths:
+      - ".github/workflows/build-g7615-honk-doona.yml"
+      - "package/network/services/honk/**"
+      - "target/linux/zte/image/pon-onus.mk"
+      - "target/linux/zte/zx279133/config-7.3"
+      - "feeds.conf.default"
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Optional release tag (blank = auto-generate)"
+        type: string
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+concurrency:
+  group: zwrt-g7615-honk-doona
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build ZXHN G7615 (ZX279132) RAM-boot FIT + Honk/Doona
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+
+    env:
+      HONK_RELEASE_TAG: g7615-honk-91527647d654
+      HONK_ARCHIVE: honk-core-g7615-aarch64-unknown-linux-musl-full-stock.tar.gz
+      HONK_SHA256: b90abc1cf634cb307852f44545d887169a1bfe6599d202a5bc2c76ae6f79a9ee
+
+    steps:
+      - name: Free runner disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost || true
+          df -h .
+
+      - name: Checkout ZWRT
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Install host build dependencies
+        run: |
+          set -euo pipefail
+          sudo apt-get update -y
+          sudo apt-get install -y --no-install-recommends \
+            ack antlr3 asciidoc autoconf automake autopoint binutils bison build-essential \
+            bzip2 ccache cmake cpio curl device-tree-compiler ecj fastjar flex gawk gettext \
+            gcc-multilib g++-multilib git gnutls-dev gperf help2man intltool lib32gcc-s1 \
+            libc6-dev-i386 libelf-dev libglib2.0-dev libgmp3-dev libltdl-dev libmpc-dev \
+            libmpfr-dev libncurses-dev libpython3-dev libreadline-dev libssl-dev libtool \
+            libyaml-dev libz-dev lrzsz mkisofs msmtp nano ninja-build p7zip p7zip-full \
+            patch pkgconf python3 python3-pip python3-ply python3-docutils python3-pyelftools \
+            qemu-utils re2c rsync scons squashfs-tools subversion swig texinfo uglifyjs \
+            upx-ucl unzip vim wget xmlto xxd zlib1g-dev zstd jq file u-boot-tools pahole
+
+      - name: Download and verify separately built Honk + embedded Doona
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/honk-unpack"
+          url="https://github.com/jian108/honk-inbound/releases/download/$HONK_RELEASE_TAG/$HONK_ARCHIVE"
+          curl -fL --retry 4 --retry-delay 2 "$url" -o "$RUNNER_TEMP/$HONK_ARCHIVE"
+          echo "$HONK_SHA256  $RUNNER_TEMP/$HONK_ARCHIVE" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$HONK_ARCHIVE" -C "$RUNNER_TEMP/honk-unpack"
+          bundle="$(find "$RUNNER_TEMP/honk-unpack" -mindepth 1 -maxdepth 1 -type d -print -quit)"
+          test -n "$bundle"
+          test -x "$bundle/honk-core"
+          file "$bundle/honk-core" | grep -E 'ARM aarch64|ARM64'
+          readelf -h "$bundle/honk-core" | grep -q 'AArch64'
+          readelf -l "$bundle/honk-core" > "$RUNNER_TEMP/honk-program-headers.txt"
+          ! grep -q 'INTERP' "$RUNNER_TEMP/honk-program-headers.txt"
+          test -s "$bundle/doona/LICENSE"
+          test -s "$bundle/doona-lite/LICENSE"
+          install -m 0755 "$bundle/honk-core" package/network/services/honk/files/honk-core
+          install -m 0644 "$bundle/LICENSE" package/network/services/honk/files/LICENSE
+          install -m 0644 "$bundle/README.md" package/network/services/honk/files/README.md
+          mkdir -p package/network/services/honk/files/licenses/doona package/network/services/honk/files/licenses/doona-lite
+          cp -a "$bundle/doona/." package/network/services/honk/files/licenses/doona/
+          cp -a "$bundle/doona-lite/." package/network/services/honk/files/licenses/doona-lite/
+          echo "Verified Honk archive: $HONK_RELEASE_TAG"
+          echo "Honk SHA256: $HONK_SHA256"
+
+      - name: Update and install feeds
+        run: |
+          set -euo pipefail
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+
+      - name: Configure G7615 profile, Honk, NFQUEUE and kernel BTF
+        run: |
+          set -euo pipefail
+          cat > .config <<'EOF'
+          CONFIG_TARGET_zte=y
+          CONFIG_TARGET_zte_zx279133=y
+          CONFIG_TARGET_zte_zx279133_DEVICE_zte_g7615=y
+          CONFIG_TARGET_ROOTFS_INITRAMFS_SEPARATE=y
+          CONFIG_CCACHE=y
+          CONFIG_KERNEL_DEBUG_INFO=y
+          CONFIG_KERNEL_DEBUG_INFO_BTF=y
+          # CONFIG_KERNEL_DEBUG_INFO_REDUCED is not set
+          CONFIG_KERNEL_BPF_EVENTS=y
+          CONFIG_PACKAGE_honk=y
+          CONFIG_PACKAGE_kmod-nft-queue=y
+          CONFIG_PACKAGE_kmod-nfnetlink-queue=y
+          CONFIG_PACKAGE_ca-bundle=y
+          EOF
+          make defconfig
+          grep -q '^CONFIG_TARGET_zte_zx279133_DEVICE_zte_g7615=y$' .config
+          grep -q '^CONFIG_TARGET_ROOTFS_INITRAMFS_SEPARATE=y$' .config
+          grep -q '^CONFIG_KERNEL_DEBUG_INFO_BTF=y$' .config
+          grep -q '^CONFIG_PACKAGE_honk=y$' .config
+          grep -q '^CONFIG_PACKAGE_kmod-nft-queue=y$' .config
+          grep -q '^CONFIG_PACKAGE_kmod-nfnetlink-queue=y$' .config
+          for option in CONFIG_BPF=y CONFIG_BPF_SYSCALL=y CONFIG_BPF_JIT=y CONFIG_CGROUP_BPF=y CONFIG_NET_SCHED=y CONFIG_NET_CLS_ACT=y CONFIG_NET_XGRESS=y CONFIG_NET_NS=y; do
+            grep -q "^$option$" target/linux/zte/zx279133/config-7.3 || {
+              echo "::error::Required Honk kernel capability missing from ZTE kernel fragment: $option"
+              exit 1
+            }
+          done
+          echo "Selected target and kernel options:"
+          grep -E '^(CONFIG_TARGET_zte|CONFIG_KERNEL_DEBUG_INFO_BTF|CONFIG_PACKAGE_(honk|kmod-nft-queue|kmod-nfnetlink-queue))' .config
+
+      - name: Cache downloads and ccache
+        uses: actions/cache@v4
+        with:
+          path: |
+            dl
+            .ccache
+          key: zwrt-g7615-dl-ccache-${{ hashFiles('feeds.conf.default', 'target/linux/zte/zx279133/config-7.3', 'package/network/services/honk/Makefile') }}
+          restore-keys: |
+            zwrt-g7615-dl-ccache-
+
+      - name: Download source archives
+        run: make download -j"$(nproc)"
+
+      - name: Compile G7615 initramfs firmware
+        run: |
+          set -euo pipefail
+          make -j"$(nproc)" || make -j1 V=s
+
+      - name: Verify kernel BTF, Honk rootfs integration and G7615 FIT
+        run: |
+          set -euo pipefail
+
+          vmlinux=""
+          while IFS= read -r candidate; do
+            if readelf -S "$candidate" 2>/dev/null | grep -q '\.BTF'; then
+              vmlinux="$candidate"
+              break
+            fi
+          done < <(find build_dir/target-aarch64* -type f -name vmlinux -size +1M 2>/dev/null)
+          test -n "$vmlinux" || {
+            echo "::error::No built G7615 vmlinux with .BTF section found"
+            exit 1
+          }
+          echo "Kernel BTF verified in: $vmlinux"
+
+          honk_rootfs="$(find build_dir/target-aarch64* -type f -path '*/root-*/usr/bin/honk-core' -print -quit 2>/dev/null)"
+          test -n "$honk_rootfs" || {
+            echo "::error::Honk binary was not installed into the firmware rootfs"
+            exit 1
+          }
+          test -x "$honk_rootfs"
+          echo "Honk rootfs binary verified: $honk_rootfs"
+
+          mapfile -t images < <(find bin/targets/zte/zx279133 -maxdepth 1 -type f -iname '*g7615*initramfs.itb' -print)
+          if [ "${#images[@]}" -ne 1 ]; then
+            echo "::error::Expected exactly one G7615 initramfs FIT image; found ${#images[@]}"
+            find bin/targets/zte/zx279133 -maxdepth 1 -type f -printf '%f\n' || true
+            exit 1
+          fi
+          dumpimage -l "${images[0]}" | tee "$RUNNER_TEMP/g7615-fit-info.txt"
+          grep -q 'conf@132SG' "$RUNNER_TEMP/g7615-fit-info.txt"
+          grep -qi 'AArch64' "$RUNNER_TEMP/g7615-fit-info.txt"
+          echo "Only RAM-boot FIT image will be published; no sysupgrade image is generated."
+
+      - name: Collect firmware and build metadata
+        run: |
+          set -euo pipefail
+          mkdir -p release
+          image="$(find bin/targets/zte/zx279133 -maxdepth 1 -type f -iname '*g7615*initramfs.itb' -print -quit)"
+          test -n "$image"
+          cp "$image" release/
+          {
+            echo "Device: ZTE ZXHN G7615 (ZX279132 / target profile zte_g7615)"
+            echo "Source repository: jian108/ZWRT"
+            echo "Source branch: $GITHUB_REF_NAME"
+            echo "ZWRT commit: $GITHUB_SHA"
+            echo "Honk release: https://github.com/jian108/honk-inbound/releases/tag/$HONK_RELEASE_TAG"
+            echo "Honk archive SHA256: $HONK_SHA256"
+            echo "Honk: aarch64-unknown-linux-musl, static, eBPF + RPRX + Clash API + native API"
+            echo "Doona: standard and lite editions embedded in Honk; UI served at http://<router-lan-ip>:9527/ui/"
+            echo "Kernel BTF: enabled and verified in built vmlinux"
+            echo "NFQUEUE modules: kmod-nft-queue + kmod-nfnetlink-queue"
+            echo "Image type: 64-bit FIT initramfs, configuration conf@132SG"
+            echo "Flash status: RAM-boot test image only. No sysupgrade.bin is published."
+            echo "First boot: create the Doona administrator password on first visit; add nodes and routing rules in Doona."
+            echo "Build time UTC: $(date -u '+%F %T')"
+          } | tee release/BUILD_INFO.txt
+          (cd release && sha256sum *.itb > SHA256SUMS)
+          ls -lh release
+
+      - name: Upload G7615 firmware artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: zwrt-g7615-honk-doona-${{ github.sha }}
+          path: |
+            release/*.itb
+            release/BUILD_INFO.txt
+            release/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish G7615 Honk + Doona release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.release_tag != '' && inputs.release_tag || format('g7615-honk-doona-{0}-{1}', github.run_number, github.sha) }}
+          name: ZXHN G7615 ImmortalWrt + Honk/Doona (${{ github.run_number }})
+          body_path: release/BUILD_INFO.txt
+          files: |
+            release/*.itb
+            release/BUILD_INFO.txt
+            release/SHA256SUMS
+          fail_on_unmatched_files: true
