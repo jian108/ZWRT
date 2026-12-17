@@ -1,0 +1,29 @@
+# Safe first-boot configuration for ZXHN G7615.
+# Add your proxy nodes/subscriptions and routing policy through Doona.
+global {
+    wan_interface: auto
+    lan_interface: br-lan
+    log_level: info
+    dial_mode: domain
+    auto_config_kernel_parameter: true
+    data_dir: '/var/lib/honk'
+    store_subscribe: true
+    nfqueue_enable: true
+}
+
+routing {
+    fallback: direct
+}
+
+experimental {
+    native_api {
+        listen: '0.0.0.0:9527'
+        password_auth: true
+        ui: 'embedded'
+    }
+    clash_api {
+        external_controller: '127.0.0.1:9090'
+        secret: ''
+        default_mode: 'Rule'
+    }
+}
