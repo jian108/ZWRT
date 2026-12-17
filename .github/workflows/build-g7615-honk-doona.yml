@@ -23,7 +23,7 @@ permissions:
 
 concurrency:
   group: zwrt-g7615-honk-doona
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   build:
