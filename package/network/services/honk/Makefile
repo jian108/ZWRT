@@ -15,7 +15,7 @@ define Package/honk
   TITLE:=Honk eBPF transparent proxy with embedded Doona UI
   DEPENDS:=+libstdcpp +kmod-veth +kmod-sched-core +kmod-sched-bpf \
            +kmod-nft-core +kmod-nft-queue +kmod-nfnetlink-queue \
-           +kmod-nf-conntrack +vmlinux-btf +v2ray-geoip +v2ray-geosite +ca-bundle
+           +kmod-nf-conntrack +v2ray-geoip +v2ray-geosite +ca-bundle
 endef
 
 define Package/honk/description
